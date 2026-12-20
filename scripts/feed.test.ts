@@ -8,11 +8,11 @@ const hash = sha256(bytes);
 const name = 'Demo.1.0.0.nupkg';
 const release = { tag_name: 'v1.0.0', draft: false, immutable: true, assets: [
   { name, digest: 'sha256:' + hash },
-  { name: 'Demo.Webhooks.1.0.0.nupkg', digest: 'sha256:' + hash },
+  { name: 'Other.1.0.0.nupkg', digest: 'sha256:' + hash },
   { name: 'SHA256SUMS', digest: '' }
 ] };
 
-test('both variants participate, drafts do not', () => {
+test('all packages participate, drafts do not', () => {
   assert.equal(packages([release, { ...release, draft: true }]).length, 2);
   assert.throws(() => packages([{ ...release, immutable: false }]), /mutable/);
   assert.throws(() => packages([release, release]), /Repeated/);

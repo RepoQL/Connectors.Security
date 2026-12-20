@@ -220,7 +220,7 @@ const suite = {
   ],
   generations: [
     {
-      name: 'the first read: every CVE published in the 30 days arrives, and every known exploited one whatever its age; rules and the optional model classify the records, and each is filed by month, severity and type',
+      name: 'Classify recent and known-exploited CVEs using rules and optional model answers',
       clock: G1, pass: 'full', settings: { CLASSIFY_WITH_MODEL: 'true' },
       interactions: [...firstRead(G1, [BROTLI, DLINK, PLUGIN, LITELLM, SHAREPOINT, REJECTED, LOG4J]), ...cweRead, epssPages],
       expect: {

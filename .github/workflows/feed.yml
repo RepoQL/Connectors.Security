@@ -23,7 +23,7 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - run: node --test scripts/feed.test.ts
+      - run: node --test scripts/feed.test.ts scripts/legacy.test.ts
       - run: node scripts/runtime.ts
       # The original eight packages predate GitHub Releases. Keep their published bytes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

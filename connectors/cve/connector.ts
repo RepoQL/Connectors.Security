@@ -90,6 +90,8 @@ const EPSS_PAGE = 10000;
 const DAY_MS = 86400000;
 // How many CVEs one analyze call asks the model about. The rest are asked by the calls after it.
 const DECISIONS_PER_CALL = 25;
+// Without inference, classify one NVD page per call to avoid a render every 25 records.
+const RULES_PER_CALL = PAGE;
 // The longest description sent to the model. A longer one is cut, and the instructions say so.
 const DESCRIPTION_SENT = 6000;
 // The most products, ranges of one product, and references a record keeps, so one CVE that lists hundreds still fits a
@@ -636,7 +638,7 @@ export default class Cves extends Connector {
   async analyze({ since, until }: Changes, cursor?: string): Promise<AnalyzeResult> {
     const classify = this.settings.get('CLASSIFY_WITH_MODEL') ?? 'false';
     if (classify !== 'true' && classify !== 'false') throw new Error('Set CLASSIFY_WITH_MODEL to true or false.');
-    const page = this.db.changes<Cve>('cves', { since, until, after: cursor, limit: DECISIONS_PER_CALL });
+    const page = this.db.changes<Cve>('cves', { since, until, after: cursor, limit: classify === 'true' ? DECISIONS_PER_CALL : RULES_PER_CALL });
     const placed = this.db.getMany<Placed>('placed', page.changed.map(row => row.key));
     for (const row of page.changed) {
       const label = row.value.status === 'Rejected' ? undefined : this.read(row.value, classify === 'true');
