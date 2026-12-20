@@ -906,9 +906,12 @@
  ],
  "generations": [
   {
-   "name": "the first read: every CVE published in the 30 days arrives, and every known exploited one whatever its age; the model reads each, and each is filed by month, severity and type",
+   "name": "the first read: every CVE published in the 30 days arrives, and every known exploited one whatever its age; rules and the optional model classify the records, and each is filed by month, severity and type",
    "clock": "2026-11-05T06:00:00Z",
    "pass": "full",
+   "settings": {
+    "CLASSIFY_WITH_MODEL": "true"
+   },
    "interactions": [
     {
      "method": "GET",
@@ -7251,7 +7254,7 @@
        "\"kind\":\"weakness.base\"",
        "CWE-1333 — Inefficient Regular Expression Complexity",
        "\"key\":\"child-of-407\"",
-       "\"type\":\"EXTENDS\"",
+       "\"kind\":\"EXTENDS\"",
        "weaknesses/CWE-407.rqlobject",
        "\"structure\":\"CWE-1333 Inefficient Regular Expression Complexity, also called ReDoS, Regular Expression Denial of Service, Catastrophic backtracking\\nThe product uses a regular expression with a worst-case computational complexity that is inefficient and possibly exponential.\\nbase weakness · likelihood of exploit high · leads to DoS: Resource Consumption (CPU)\\nchild of CWE-407 Inefficient Algorithmic Complexity"
       ]
@@ -7426,7 +7429,8 @@
      "cve_recent(100000)": {
       "rows": 6
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -7477,7 +7481,8 @@
    "expect": {
     "written": 0,
     "changed": 0,
-    "removed": 0
+    "removed": 0,
+    "warnings": []
    }
   },
   {
@@ -7627,7 +7632,8 @@
        "\"kind\":\"vulnerability.high.libraries\""
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -7710,7 +7716,8 @@
        "rejected by its numbering authority"
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -7732,7 +7739,8 @@
     "failed": true,
     "collections": {
      "cves": 6
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -7973,7 +7981,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -8179,7 +8188,8 @@
        "JetBrains TeamCity — < 2026.2, 2026.1.4, 2025.11.8"
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -8793,7 +8803,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9349,7 +9360,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9386,7 +9398,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9461,7 +9474,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9504,7 +9518,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9561,7 +9576,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9609,7 +9625,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9652,7 +9669,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9790,7 +9808,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9833,7 +9852,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9906,7 +9926,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -9954,7 +9975,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -10027,7 +10049,8 @@
      "cve_dependency_unchecked('*')": {
       "rows": 0
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -16143,7 +16166,8 @@
        "the CVEs published in the last 30 days, and every CVE CISA lists as known exploited, whatever its age: 3 CVEs"
       ]
      }
-    }
+    },
+    "warnings": []
    }
   }
  ]

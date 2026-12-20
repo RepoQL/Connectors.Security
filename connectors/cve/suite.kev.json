@@ -407,6 +407,9 @@
    "name": "the first read: every known exploited CVE arrives, whatever its age, and only those",
    "clock": "2026-11-05T06:00:00Z",
    "pass": "full",
+   "settings": {
+    "CLASSIFY_WITH_MODEL": "true"
+   },
    "interactions": [
     {
      "method": "GET",
@@ -7183,7 +7186,8 @@
        }
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -7234,7 +7238,8 @@
    "expect": {
     "written": 0,
     "changed": 0,
-    "removed": 0
+    "removed": 0,
+    "warnings": []
    }
   },
   {
@@ -13769,7 +13774,8 @@
        "CWE-306 Missing Authentication for a Critical Function"
       ]
      }
-    }
+    },
+    "warnings": []
    }
   },
   {
@@ -18514,7 +18520,8 @@
        "\"kind\":\"weakness.base\""
       ]
      }
-    }
+    },
+    "warnings": []
    }
   }
  ]

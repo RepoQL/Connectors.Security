@@ -11,7 +11,7 @@
 // What the model is asked is read from connector.ts itself, between its two markers, so a reworded question fails the
 // suite until this file is run again.
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const fixture = name => JSON.parse(readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8'));
 const NVD_FIXTURE = fixture('nvd.json');
@@ -220,8 +220,8 @@ const suite = {
   ],
   generations: [
     {
-      name: 'the first read: every CVE published in the 30 days arrives, and every known exploited one whatever its age; the model reads each, and each is filed by month, severity and type',
-      clock: G1, pass: 'full',
+      name: 'the first read: every CVE published in the 30 days arrives, and every known exploited one whatever its age; rules and the optional model classify the records, and each is filed by month, severity and type',
+      clock: G1, pass: 'full', settings: { CLASSIFY_WITH_MODEL: 'true' },
       interactions: [...firstRead(G1, [BROTLI, DLINK, PLUGIN, LITELLM, SHAREPOINT, REJECTED, LOG4J]), ...cweRead, epssPages],
       expect: {
         collections: { cves: 6, epss: 6, labels: 6, placed: 6, weaknesses: CWE_ENTRIES },
@@ -242,7 +242,7 @@ const suite = {
             '## Published in the last 7 days', 'as of 2026-11-02T19:35:33.347Z', '| 2026-11-02 | 0 |\n| 2026-11-01 | 3 |', '| 2026-10-27 | 0 |\n\n',
             "published >= CAST(now() AT TIME ZONE 'UTC' AS DATE) - INTERVAL 2 DAY"] },
           'weaknesses/CWE-1333.rqlobject': { origin: 'https://cwe.mitre.org/data/definitions/1333.html',
-            contains: ['"kind":"weakness.base"', 'CWE-1333 — Inefficient Regular Expression Complexity', '"key":"child-of-407"', '"type":"EXTENDS"', 'weaknesses/CWE-407.rqlobject',
+            contains: ['"kind":"weakness.base"', 'CWE-1333 — Inefficient Regular Expression Complexity', '"key":"child-of-407"', '"kind":"EXTENDS"', 'weaknesses/CWE-407.rqlobject',
               '"structure":"CWE-1333 Inefficient Regular Expression Complexity, also called ReDoS, Regular Expression Denial of Service, Catastrophic backtracking\\nThe product uses a regular expression with a worst-case computational complexity that is inefficient and possibly exponential.\\nbase weakness · likelihood of exploit high · leads to DoS: Resource Consumption (CPU)\\nchild of CWE-407 Inefficient Algorithmic Complexity'] },
           'weaknesses/CWE-400.rqlobject': { contains: ['"kind":"weakness.class"', 'more specific weakness'] },
           'weaknesses/CWE-664.rqlobject': { contains: ['"kind":"weakness.pillar"'] },
@@ -423,7 +423,7 @@ const kevSuite = {
   generations: [
     {
       name: 'the first read: every known exploited CVE arrives, whatever its age, and only those',
-      clock: G1, pass: 'full',
+      clock: G1, pass: 'full', settings: { CLASSIFY_WITH_MODEL: 'true' },
       interactions: [knownExploited(G1, [BROTLI, DLINK, ...KEV_RECORDS]), ...cweRead, epssPages],
       expect: {
         collections: { cves: 4, epss: 3, labels: 4, placed: 4 },
@@ -468,5 +468,105 @@ const kevSuite = {
   ],
 };
 
-writeFileSync(new URL('suite.json', import.meta.url), JSON.stringify(suite, null, 1) + '\n');
-writeFileSync(new URL('suite.kev.json', import.meta.url), JSON.stringify(kevSuite, null, 1) + '\n');
+// The offline example uses the defaults. Any model call would fail it because there are no recorded answers.
+const example = {
+  import: 'cve://kev',
+  generations: [{
+    name: 'Read two NVD pages and two EPSS pages without a model',
+    clock: G1, pass: 'full',
+    interactions: [
+      ...splitPage(knownExploited(G1, KEV_RECORDS), 'vulnerabilities', 'startIndex'),
+      ...cweRead, ...splitPage(epssPages, 'data', 'offset'),
+    ],
+    expect: {
+      collections: { cves: 4, epss: 3, labels: 4, placed: 4 },
+      rows: { 'state/watermark': { value: { modified: KEV_WATERMARK } } },
+      paths: {
+        [LOG4J_PATH.replace('/libraries/', '/unclassified/')]: {
+          contains: ['"type_rule":"none"', 'weaknesses/CWE-400.rqlobject', 'cve.known-exploited'],
+        },
+        'scores/epss.csv': { contains: ['CVE-2021-44228,0.99999,1,2026-11-04'] },
+      },
+      views: { cve_known_exploited: { rows: 4 } },
+    },
+  }],
+};
+
+function splitPage(first, key, offset) {
+  const rows = first.json[key];
+  return [0, 1].map(i => {
+    const data = i === 0 ? rows.slice(0, 1) : rows.slice(1);
+    return {
+      ...first, url: first.url.replace(`${offset}=0`, `${offset}=${i}`),
+      json: { ...first.json, [key]: data, [offset]: i, ...(key === 'vulnerabilities' ? { resultsPerPage: data.length } : {}) },
+    };
+  });
+}
+
+// Damage captured pages one way at a time. A broken full listing must not retire an existing CVE or its score.
+const safety = { import: example.import, generations: [...example.generations] };
+function refuse(name, interactions, pass = 'full', clock = '2026-11-06T06:00:00Z') {
+  safety.generations.push({
+    name, clock, pass, interactions,
+    expect: { failed: true, collections: { cves: 4, epss: 3 },
+      rows: { 'state/watermark': { value: { modified: KEV_WATERMARK } } },
+      paths: { 'scores/epss.csv': { contains: ['CVE-2021-44228,0.99999,1,2026-11-04'] } } },
+  });
+}
+const kev = knownExploited(G1, KEV_RECORDS);
+const changed = (request, changes) => ({ ...request, json: { ...request.json, ...changes } });
+refuse('An empty KEV catalogue cannot remove the import', [knownExploited(G1, [])]);
+refuse('NVD still owes records', [changed(kev, { vulnerabilities: [] })]);
+refuse('NVD answered the wrong offset', [changed(kev, { startIndex: 1 })]);
+const [first, second] = splitPage(kev, 'vulnerabilities', 'startIndex');
+safety.generations.push({
+  name: 'Restart the KEV listing when its total changes between pages',
+  clock: '2026-11-06T06:00:00Z', pass: 'full',
+  interactions: [first, changed(second, { totalResults: 5 }), kev, ...cweRead, epssPages],
+  expect: { collections: { cves: 4, epss: 3 } },
+});
+const refresh = [kev, ...cweRead];
+refuse('EPSS still owes scores', [...refresh, changed(epssPages, { data: [] })]);
+refuse('EPSS cannot erase every score', [...refresh, changed(epssPages, { data: [], total: 0 })]);
+// A valid retry prevents unrelated corruptions reaching the host's consecutive-failure limit.
+// Turn over the snapshot after page one. The retry must start again at offset zero.
+const [scoreFirst, scoreSecond] = splitPage(epssPages, 'data', 'offset');
+safety.generations.push({
+  name: 'Restart the score listing after the daily snapshot changes',
+  clock: '2026-11-06T06:30:00Z', pass: 'full',
+  interactions: [scoreFirst, changed(scoreSecond, {
+    data: scoreSecond.json.data.map(row => ({ ...row, date: '2026-11-05' })),
+  }), epssPages],
+  expect: { collections: { cves: 4, epss: 3 } },
+});
+for (const [name, changes] of [
+  ['a missing probability', { epss: null }], ['an invalid percentile', { percentile: '1.01' }],
+  ['a mixed snapshot', { date: '2026-11-03' }],
+]) {
+  const data = SCORES.map(row => row.cve === 'CVE-2021-44228' ? { ...row, ...changes } : row);
+  refuse('Reject ' + name, [...refresh, changed(epssPages, { data })], 'full', '2026-11-06T06:40:00Z');
+}
+
+// Finish the interrupted full pass before exercising an incremental one.
+safety.generations.push({
+  name: 'Resume at the failed score page and complete the pass',
+  clock: '2026-11-06T07:00:00Z', pass: 'full', interactions: [epssPages],
+  expect: { collections: { cves: 4, epss: 3 } },
+});
+const changedKev = structuredClone(LOG4J);
+changedKev.cve.lastModified = '2026-11-06T05:00:00.000';
+const delta = changedSince(KEV_WATERMARK, '2026-11-06T08:00:00Z', [changedKev], true)[0];
+refuse('A failed second page cannot advance the modification watermark', [
+  changed(delta, { totalResults: 2 }),
+  { ...delta, url: delta.url.replace('startIndex=0', 'startIndex=1'), status: 503 },
+], 'incremental', '2026-11-06T08:00:00Z');
+
+for (const fixture of [suite, kevSuite, example, safety])
+  for (const generation of fixture.generations) generation.expect.warnings = [];
+const write = (file, value) => writeFileSync(new URL(file, import.meta.url), JSON.stringify(value, null, 1) + '\n');
+write('suite.json', suite);
+write('suite.kev.json', kevSuite);
+// Reuse captured records without checking in another copy of each response for every failure.
+mkdirSync(new URL('../../dist/fixtures/', import.meta.url), { recursive: true });
+write('../../dist/fixtures/example.json', example);
+write('../../dist/fixtures/safety.json', safety);

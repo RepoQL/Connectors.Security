@@ -1,6 +1,6 @@
 # CVE connector
 
-Copies the CVEs published in the last 30 days, and every CVE known to be exploited, into RepoQL, beside the code they might affect. The CVEs come from NIST's National Vulnerability Database (NVD), and their exploit likelihood from FIRST's EPSS. Rules read what type of software each CVE concerns, asking a model only about the CVEs they do not recognise, and each CVE is filed by the month it was published, its severity, and that type. It is the starting point for CVE scanning with RepoQL: copy it, and change what your readers need.
+Search the [NVD](https://nvd.nist.gov/) catalogue beside your code, prioritise known exploitation and check specific package versions. [Install](#install) one connector and choose the coverage you need. See the [query guide](help/asking.md) for a worked review.
 
 ## Two imports
 
@@ -26,6 +26,7 @@ Two jobs, both run by an agent over an uplink that holds the organization's code
 
 | Question | Read | Or query |
 |----------|------|----------|
+| What should I investigate first? | `overview.md` | `SELECT * FROM cve_triage('cve://recent/') LIMIT 20` |
 | What was published this month? | `cves/2026-11/**` | `SELECT * FROM cve_vulnerabilities WHERE month = '2026-11'` |
 | How many were published on each of the last few days? | `overview.md`, for the last 7 | `SELECT CAST(published AS DATE) AS day, count(*) FROM cve_vulnerabilities WHERE published >= CAST(now() AT TIME ZONE 'UTC' AS DATE) - INTERVAL 2 DAY GROUP BY day` |
 | Which CVEs name this product, whichever product the path names? | | `SELECT DISTINCT id, severity FROM cve_products WHERE product ILIKE '%Windows Server 2019%'` |
@@ -51,7 +52,7 @@ Two jobs, both run by an agent over an uplink that holds the organization's code
   - EPSS's API: 10,000 scores to a page, once a day, when EPSS publishes the day's scores.
   - OSV's batch query, only when a query calls `cve_affects`. It sends the ecosystem, package names and versions the query passes it. `cve_dependency_findings` passes it the workspace's dependencies, and only those whose address names the ecosystem's public registry. For npm, Python, Cargo, Bundler and Composer that keeps a private registry's package from being sent. For NuGet, Maven and Go it cannot, as [Dependencies](#dependencies) says. `cve_dependency_questions` lists what would be sent, and sends nothing.
   - MITRE's CWE API, on a full pass and on the first pass: every weakness and category of the CWE list, in about 22 requests.
-- **What it sends to the model.** Only for a CVE the rules cannot place, about 29% of them, once: the vendor, product and package names its numbering authority states, and its description, cut at 6,000 characters, with one question, its type. Each request is charged to the plan of whoever installed the connector. For the default 30 days that is about 5,000 requests, and a year about 60,000, both inside the 100,000 an import may have answered in a day. Until a CVE is placed, it is filed under `unclassified`. `cve://kev` is a few hundred.
+- **Optional inference in 1.5.1.** The default rules classify software locally. With `CLASSIFY_WITH_MODEL=true`, records the rules miss can send public vendor, product and package names and up to 6,000 description characters to the model. These calls use plan credits. Unclassified records retain their scores, products and version ranges.
 - **What it writes.** Nothing anywhere: every request but OSV's is a GET, and OSV's batch query only reads.
 
 ## Dependencies
@@ -99,7 +100,7 @@ Each entry's kind is its abstraction, `weakness.pillar`, `weakness.class`, `weak
   | `apps` | `cms` | `devices` | `ai` |
   | `other` | | | |
 
-  Rules choose it, in this order: the numbering authority, when it publishes one type of software (the Linux kernel's, Chrome's, and WordPress's); the vendor and product names it gives; the description; and the package's ecosystem. A model chooses it only for a CVE no rule recognises, and `type_rule` says which decided: `name:os`, `assigner:cms`, `package`, or `model`. Measured on 19,516 CVEs a model had read, the rules placed 71% of them, and agreed with the model on 85% of those. Neither has been checked against CVEs labelled by hand: label 30 to 50 of your own before you rely on either. A CVE neither can place is `unclassified`.
+  Rules choose it, in this order: the numbering authority, when it publishes one type of software (the Linux kernel's, Chrome's, and WordPress's); the vendor and product names it gives; the description; and the package's ecosystem. An optional model can choose it for a CVE no rule recognises, and `type_rule` says which decided: `name:os`, `assigner:cms`, `package`, or `model`. Measured on 19,516 CVEs a model had read, the rules placed 71% of them, and agreed with the model on 85% of those. Neither has been checked against CVEs labelled by hand: label 30 to 50 of your own before you rely on either. A CVE neither can place is `unclassified`.
 - **A CVE's products** are the ones its numbering authority says are affected. A record also lists products to say they are unaffected, or that nobody knows yet, and those are left out. Each product is a node of the CVE, and `cve_products` has a row for each product and range. The path, and `vendor` and `product`, name only the first: a Windows flaw lists every Windows release and is filed under the first.
 - **A range of versions** is kept as the bounds the record states and written as comparisons, such as `>= 2.0, < 2.17.1`. `first_unaffected` is where the record says the range ends, which is not a confirmed fix. The bounds are text. `cve_version_key` turns a version written as numbers joined by dots into a key that compares in version order, and `cve_in_range(product, version)` answers `yes`, `no` or `cannot tell` for each range with it. Of 4,692 affected ranges in 1,500 CVEs published from 20 October to 10 November 2026, 65% had bounds it can compare; the rest carry a suffix (18%), are git commits (11%), or are prose or a package release (6%), and for those it answers `cannot tell` and never guesses. A file keeps 25 products and 20 ranges of each, and says so when a record states more.
 - **Attack vector** is the scorer's CVSS vector: `network`, `adjacent`, `local` or `physical`. A CVE nobody has scored has none.
@@ -118,7 +119,7 @@ Each entry's kind is its abstraction, `weakness.pillar`, `weakness.class`, `weak
 
 ## Make it yours
 
-This connector is meant to be copied and changed, by editing its code rather than by configuring it. The top of `connector.ts` holds the choices most copies change:
+To change the window or filter the rendered types in your own copy, edit `connector.ts`.
 
 | Constant | Default | What it decides |
 |----------|---------|-----------------|
@@ -137,7 +138,7 @@ rql connector test connector.ts --fixtures suite.json
 rql connector test connector.ts --fixtures suite.kev.json
 ```
 
-Until rql reads the manifest's `package` block, run the suites on a staged copy: see [the repository's README](../../README.md#until-rql-reads-the-package-block).
+See [Contributing](../../CONTRIBUTING.md) for the offline example, failure cases and compiled package checks.
 
 Every recorded answer is real: the NVD, EPSS, OSV and CWE responses in `fixtures/` were captured on 2026-11-05, and a few records since, as each fixture file says. Each of the eight dependency rows in `fixtures/osv.json` is read from a real file of a public repository, which its `from` names, with what OSV answered for it on 2026-11-18.
 
@@ -145,10 +146,19 @@ A suite cannot hold a workspace's manifests and lock files, so it proves what is
 
 ## Install
 
-From this repository's feed:
+Install the latest released package from [the security feed](https://repoql.github.io/Connectors.Security/index.json).
 
-```
-rql connector install RepoQL.Connectors.Cve --source https://repoql.github.io/RepoQL.Connectors/index.json
+```sh
+rql connector install RepoQL.Connectors.Cve --source https://repoql.github.io/Connectors.Security/index.json
+rql import cve://kev
 ```
 
-The install is a grant: four hosts, the model and the function. With no flags, rql shows what the connector asks for, on a page in your browser, and installs it on your answer. Then `rql import cve://recent`, or `rql import cve://kev`.
+Review the four network hosts, inference permission and live OSV function in the approval screen. The connector needs no credentials. Use `cve://recent` for recent publications as well.
+
+**Version 1.5.1** uses rules alone by default. Earlier packages can use inference automatically. To retain model-assisted classification with 1.5.1, add `--setting CLASSIFY_WITH_MODEL=true` at install or set it later.
+
+```sh
+rql connector setting set cve CLASSIFY_WITH_MODEL=true
+```
+
+Changing the setting reanalyses existing records. CVEs can move between type folders. A model affects the software category only. Scores, KEV membership and version checks use source data.
