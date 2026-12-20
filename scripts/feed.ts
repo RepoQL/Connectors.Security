@@ -1,91 +1,91 @@
-// Rebuild one static NuGet feed from immutable GitHub releases. Never execute a release asset.
+// Rehearse the same append on PRs that the publisher performs after a merge.
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { cli, output, repository, root, run, sha256 } from './tools.ts';
+import { cli, output, root, run, sha256 } from './tools.ts';
 
-type Asset = { name: string; digest: string };
-type Release = { tag_name: string; draft: boolean; immutable: boolean; assets: Asset[] };
+export const base = 'https://repoql.github.io/Connectors.Security';
+export const site = resolve(root, 'dist/site');
+const id = 'repoql.connectors.cve';
+const indexPath = `flatcontainer/${id}/index.json`;
+const source = ['connectors/cve/connector.ts', 'connectors/cve/manifest.yaml',
+  'connectors/cve/README.md', 'connectors/cve/sql', 'connectors/cve/help'];
 
-export function packages(releases: Release[]) {
-  const files = new Set<string>();
-  const result = [];
-  for (const release of releases) {
-    if (release.draft) continue;
-    const assets = release.assets.filter(a => a.name.endsWith('.nupkg'));
-    if (!assets.length) continue;
-    const tag = release.tag_name;
-    assert(release.immutable, 'Refusing mutable release ' + tag);
-    assert(release.assets.some(a => a.name === 'SHA256SUMS'), 'Missing checksums on ' + tag);
-    for (const {name, digest} of assets) {
-      assert(/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name), 'Invalid asset name');
-      assert(/^sha256:[a-f0-9]{64}$/.test(digest), 'Missing asset digest');
-      assert(!files.has(name.toLowerCase()), 'Repeated package ' + name);
-      files.add(name.toLowerCase());
-      result.push({ tag, name, digest: digest.slice(7) });
-    }
-  }
-  return result;
+export function artifact(dir: string) {
+  const files = readdirSync(dir).filter(name => name.endsWith('.nupkg'));
+  assert.equal(files.length, 1, 'Expected the one tested CVE package');
+  const name = files[0];
+  const match = /^RepoQL\.Connectors\.Cve\.(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.nupkg$/.exec(name);
+  assert(match, 'Unexpected package ' + name);
+  const file = join(dir, name);
+  const digest = sha256(readFileSync(file));
+  assert.equal(readFileSync(join(dir, 'SHA256SUMS'), 'utf8'), digest + '  ' + name + '\n', 'Checksum mismatch');
+  const version = match[1].toLowerCase();
+  const folder = `flatcontainer/${id}/${version}`;
+  return { file, digest, version, indexPath, packagePath: `${folder}/${name.toLowerCase()}`, specPath: `${folder}/${id}.nuspec` };
 }
 
-export function check(name: string, digest: string, bytes: Uint8Array, sums: string) {
-  const entries = sums.split(/\r?\n/).filter(line => line.endsWith('  ' + name));
-  assert.deepEqual(entries, [digest + '  ' + name], 'Checksum file disagrees with GitHub for ' + name);
-  assert.equal(sha256(bytes), digest, 'Asset digest mismatch for ' + name);
+export function checkIndex(index: { resources: Record<string, string>[] }, url: string) {
+  assert(index.resources.some(r => r['@type'] === 'PackageBaseAddress/3.0.0' && r['@id'] === url + '/flatcontainer/'),
+    'Service index points at a different feed');
 }
 
-async function download(url: string) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
-  if (!response.ok) throw Error('Asset request failed with HTTP ' + response.status);
-  return Buffer.from(await response.arrayBuffer());
-}
-
-// Start with the published branch snapshot. No release may replace an old package.
-export function seedFeed(legacy: string, feed: string, names: string[]) {
-  const dir = join(legacy, 'flatcontainer', 'repoql.connectors.cve');
-  const versions = ['1.0.0', '1.0.1', '1.1.0', '1.2.0', '1.3.0', '1.4.0', '1.4.1', '1.5.0'];
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8')).versions, versions);
-  const digests = versions.map(version => {
-    const name = 'repoql.connectors.cve.' + version + '.nupkg';
-    assert(!names.some(n => n.toLowerCase() === name), 'Already published ' + name);
-    return sha256(readFileSync(join(dir, version, name)));
-  });
-  cpSync(join(legacy, 'flatcontainer'), join(feed, 'flatcontainer'), { recursive: true });
-  cpSync(join(legacy, 'index.json'), join(feed, 'index.json'));
-  return digests;
-}
-
-export function verifyFeed(feed: string, base: string, expected: string[]) {
-  const index = JSON.parse(readFileSync(join(feed, 'index.json'), 'utf8'));
-  assert(index.resources.some((r: Record<string,string>) =>
-    r['@type'] === 'PackageBaseAddress/3.0.0' && r['@id'] === base + '/flatcontainer/'));
+export function verifyFeed(feed: string, url: string, expected: string[]) {
+  checkIndex(JSON.parse(readFileSync(join(feed, 'index.json'), 'utf8')), url);
   const found = readdirSync(join(feed, 'flatcontainer'), { recursive: true, encoding: 'utf8' })
     .filter(p => p.endsWith('.nupkg')).map(p => sha256(readFileSync(join(feed, 'flatcontainer', p))));
   assert.deepEqual(found.sort(), [...expected].sort(), 'Feed contents differ from packages');
 }
 
+function versions(feed: string): string[] {
+  const { versions } = JSON.parse(readFileSync(join(feed, indexPath), 'utf8'));
+  assert(Array.isArray(versions) && versions.length && versions.every(v => /^[\w.-]+$/.test(v) && !v.startsWith('.')));
+  assert.equal(new Set(versions).size, versions.length, 'Duplicate versions');
+  return versions;
+}
+
+function provenance(path: string) {
+  const commit = readFileSync(path, 'utf8').match(/<repository\b[^>]*\bcommit="([a-f0-9]{40})"/)?.[1];
+  assert(commit, 'Missing package commit in ' + path);
+  return commit;
+}
+
+export function stage(feed: string, input: ReturnType<typeof artifact>, head: string,
+  sameSource: (commit: string) => boolean, append: () => void) {
+  const before = versions(feed);
+  const spec = join(feed, input.specPath);
+  const file = join(feed, input.packagePath);
+  const hashes = before.map(v => sha256(readFileSync(join(feed, 'flatcontainer', id, v, `${id}.${v}.nupkg`))));
+  verifyFeed(feed, base, hashes);
+  if (before.includes(input.version)) {
+    // The nuspec embeds the Git SHA, so even a docs-only merge can produce different archive bytes.
+    assert(sameSource(provenance(spec)), `CVE ${input.version} is already published. Raise package.version for changed connector files.`);
+    console.log(`CVE ${input.version} is already published. Keeping the original bytes.`);
+    return;
+  }
+  assert(!existsSync(file) && !existsSync(spec), 'Unlisted package files already exist');
+  append();
+  assert.equal(sha256(readFileSync(file)), input.digest, 'Staged package differs from the verified artifact');
+  assert.equal(provenance(spec), head, 'Staged package belongs to a different commit');
+  assert.deepEqual(versions(feed).sort(), [...before, input.version].sort(), 'Version index lost or gained an unexpected version');
+  verifyFeed(feed, base, [...hashes, input.digest]);
+}
+
 if (import.meta.main) {
   process.chdir(root);
-  const repo = repository();
-  const [owner, project] = repo.split('/');
-  const base = `https://${owner.toLowerCase()}.github.io/${project}`;
-  const pages = output('gh', 'api', '--paginate', '--slurp', `repos/${repo}/releases?per_page=100`);
-  const files = packages(JSON.parse(pages).flat());
-  assert(files.length, 'No packages to publish. The existing feed has been left alone.');
-  mkdirSync('dist', { recursive: true });
-  const feed = resolve('dist/feed');
-  mkdirSync(feed);
-  const original = seedFeed(resolve('legacy'), feed, files.map(f => f.name));
-  const work = mkdtempSync(resolve('dist/download-'));
-  try {
-    for (const {tag, name, digest} of files) {
-      const url = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/`;
-      const bytes = await download(url + name);
-      check(name, digest, bytes, (await download(url + 'SHA256SUMS')).toString());
-      const file = join(work, name);
-      writeFileSync(file, bytes, { flag: 'wx' });
-      run(cli, 'connector', 'publish', file, '--feed', feed, '--url', base);
-    }
-    verifyFeed(feed, base, [...original, ...files.map(f => f.digest)]);
-  } finally { rmSync(work, { recursive: true, force: true }); }
+  const input = artifact('dist');
+  const head = output('git', 'rev-parse', 'HEAD');
+  assert.equal(head, process.env.GITHUB_SHA);
+  run('git', 'worktree', 'add', '--detach', site, 'origin/gh-pages');
+  stage(site, input, head,
+    commit => output('git', 'diff', '--name-only', commit, head, '--', ...source) === '',
+    () => run(cli, 'connector', 'publish', resolve(input.file), '--feed', site));
+  const paths = [input.indexPath, input.packagePath, input.specPath];
+  run('git', '-C', site, 'add', '--force', '--', ...paths);
+  run('git', '-C', site, 'diff', '--exit-code', '--stat');
+  if (output('git', '-C', site, 'diff', '--cached', '--name-only')) {
+    run('git', '-C', site, '-c', 'user.name=github-actions[bot]',
+      '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+      'commit', '-m', `Publish CVE ${input.version} from ${head}`, '--', ...paths);
+  }
 }

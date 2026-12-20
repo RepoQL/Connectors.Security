@@ -42,6 +42,6 @@ After review, `cve_dependency_findings('file:///**')` sends eligible package eco
 
 The repository moved from `RepoQL/RepoQL.Connectors`. Change saved feed URLs to [the security feed](https://repoql.github.io/Connectors.Security/index.json). The package ID and import URIs stay the same.
 
-The feed lists released packages. **The 1.5.1 source** adds [local triage](connectors/cve/help/asking.md) and makes model classification opt-in. Earlier versions can use plan credits automatically. See [the install guide](connectors/cve#install) for the permissions and upgrade settings.
+New versions publish automatically after verification on `main`. **CVE 1.5.1** adds [local triage](connectors/cve/help/asking.md) and makes model classification opt-in. Earlier versions can use plan credits automatically. See [the install guide](connectors/cve#install) for the permissions and upgrade settings.
 
 [Try the offline example](CONTRIBUTING.md) · [Read the connector](connectors/cve/connector.ts) · [MIT license](LICENSE)
