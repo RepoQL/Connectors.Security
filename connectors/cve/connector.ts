@@ -55,7 +55,7 @@ import { Connector, InvalidImport, RateLimited, canonicalAddress, compareInstant
 // How many days back cve://recent holds CVEs, by the day NVD published them. It holds every CVE CISA lists as known
 // exploited whatever its age, and cve://kev holds only those, so the window decides only the rest. A first read of a
 // 30 days is about 17,000 CVEs and 90 requests to NVD, and a year about 210,000 and 1,050. A wider window costs more
-// at its first read, and the model is asked about roughly 29% of the CVEs it adds.
+// at its first read. Optional model classification also costs more for a wider window.
 const WINDOW_DAYS = 30;
 
 // The types of software whose CVEs are written as files, or undefined for every type, such as
@@ -90,6 +90,8 @@ const EPSS_PAGE = 10000;
 const DAY_MS = 86400000;
 // How many CVEs one analyze call asks the model about. The rest are asked by the calls after it.
 const DECISIONS_PER_CALL = 25;
+// Without inference, classify one NVD page per call to avoid a render every 25 records.
+const RULES_PER_CALL = PAGE;
 // The longest description sent to the model. A longer one is cut, and the instructions say so.
 const DESCRIPTION_SENT = 6000;
 // The most products, ranges of one product, and references a record keeps, so one CVE that lists hundreds still fits a
@@ -308,6 +310,7 @@ interface Target { scope: Scope }
 // batches, and one at a time any weakness a CVE names that the view does not hold.
 interface Cursor {
   step: 'published' | 'exploited' | 'modified' | 'cwe' | 'epss'; now: string; from?: string; to?: string; at: number; date?: string;
+  newest?: string; total?: number;
   phase?: 'version' | 'categories' | 'pillars' | 'tree' | 'weaknesses' | 'cited'; version?: string; pillars?: number[]; ids?: number[]; cited?: number[];
 }
 
@@ -321,7 +324,7 @@ const CONCEPTS: Concept[] = [
     invariant: 'A CVE\'s file is at cves/<month NVD published it>/<severity>/<type>/<vendor>/<product>/<id>.rqlobject, so a glob such as cves/2026-11/critical/** selects by path alone.',
     tags: ['cve', 'path', 'glob', 'month', 'severity', 'type', 'vendor', 'product', 'tree', 'layout'],
     why: 'The month never changes once a CVE is published. The severity and the type can, when a score is added or revised or a model reads the CVE, and the file then moves: link to a CVE by its origin, the cve.org address, never by its file path.',
-    depth: ['severity is critical, high, medium, low, none or unscored; unscored means no party has scored it yet.', 'type is a model\'s reading, or unclassified until a model reads it.', 'A CVE its numbering authority withdrew is at rejected/<id>.rqlobject.'],
+    depth: ['severity is critical, high, medium, low, none or unscored; unscored means no party has scored it yet.', 'type_rule identifies a rule or the optional model. A CVE without a type stays unclassified.', 'A CVE its numbering authority withdrew is at rejected/<id>.rqlobject.'],
   },
   {
     name: 'CveSeverityHasOneScorer', category: 'rule', relevance: ['cves/**'],
@@ -333,7 +336,7 @@ const CONCEPTS: Concept[] = [
     name: 'CveReadingsAreRulesFirst', category: 'rule', relevance: ['cves/**', 'types/**', 'overview.md'],
     invariant: 'attack_vector is the scorer\'s CVSS vector, code_execution is the CVE\'s own words and weaknesses, and type is a rule\'s reading, or a model\'s when type_rule is model; unclassified means neither could say.',
     tags: ['cve', 'type', 'category', 'classification', 'rules', 'model', 'attack vector', 'network', 'remote code execution', 'rce', 'code execution'],
-    why: 'NVD states no type of software. Rules read the names the numbering authority gives, the authority itself, the description and the packages; a model is asked only about a CVE no rule recognises. type_rule names the rule that decided, so a wrong type can be traced to its pattern in connector.ts.',
+    why: 'NVD states no type of software. Rules read the names the numbering authority gives, the authority itself, the description and the packages; with CLASSIFY_WITH_MODEL=true a model is asked only about a CVE no rule recognises. type_rule names the rule that decided, so a wrong type can be traced to its pattern in connector.ts.',
     example: "SELECT id FROM cve_vulnerabilities WHERE attack_vector = 'network' AND code_execution asks for remote code execution.",
   },
   {
@@ -410,9 +413,13 @@ export default class Cves extends Connector {
   // One page of NVD's listing for the cursor's step, then the next page, the next window, the next step, or EPSS.
   private cvePage(at: Cursor, full: boolean): FetchResult {
     const exploitedOnly = this.scope() === 'exploited';
-    const page = this.nvdPage(listingUrl(at, exploitedOnly));
+    const page = this.nvdPage(listingUrl(at, exploitedOnly), at);
+    // A failed call resumes on the same cursor. If the catalogue changed between pages,
+    // read this window again from its first offset instead of retrying a stale offset forever.
+    if (at.total !== undefined && page.totalResults !== at.total)
+      return { cursor: JSON.stringify({ ...at, at: 0, total: undefined }), wait: 30 };
     const oldest = exploitedOnly ? undefined : isoMinusDays(at.now, this.windowDays());
-    let newest = this.db.get<{ modified: string }>('state', 'watermark')?.modified;
+    let newest = at.newest ?? this.db.get<{ modified: string }>('state', 'watermark')?.modified;
     const listed: string[] = [];
     for (const item of page.vulnerabilities) {
       const cve = readCve(item);
@@ -429,15 +436,16 @@ export default class Cves extends Connector {
       this.db.query('CREATE TABLE IF NOT EXISTS listed (key VARCHAR PRIMARY KEY, pass VARCHAR NOT NULL)');
       this.db.query('INSERT OR REPLACE INTO listed SELECT unnest($1::JSON::VARCHAR[]), $2', [listed, at.now]);
     }
-    // The watermark comes from NVD's own times, never this machine's clock, so no change between two passes is skipped.
+    // NVD pages by publication, not modification. Page one can contain a newer change than a later page.
+    // Carry the candidate on the cursor so an interrupted listing cannot advance the next pass past that change.
+    const offset = at.at + page.vulnerabilities.length;
+    if (offset < page.totalResults)
+      return { cursor: JSON.stringify({ ...at, at: offset, newest, total: page.totalResults }) };
+    if (at.step !== 'exploited' && compareInstants(at.to as string, at.now) < 0)
+      return { cursor: JSON.stringify({ step: at.step, now: at.now, ...windowFrom(at.to as string, at.now), at: 0, newest }) };
+    if (at.step === 'published') return { cursor: JSON.stringify({ step: 'exploited', now: at.now, at: 0, newest } satisfies Cursor) };
     if (newest !== undefined) this.db.put('state', 'watermark', { modified: newest });
 
-    if (at.at + page.vulnerabilities.length < page.totalResults && page.vulnerabilities.length > 0)
-      return { cursor: JSON.stringify({ ...at, at: at.at + page.vulnerabilities.length }) };
-    if (at.step !== 'exploited' && compareInstants(at.to as string, at.now) < 0)
-      return { cursor: JSON.stringify({ ...at, ...windowFrom(at.to as string, at.now), at: 0 }) };
-    // A known exploited CVE may be years old, so a full pass of cve://recent lists them apart from the window.
-    if (at.step === 'published') return { cursor: JSON.stringify({ step: 'exploited', now: at.now, at: 0 } satisfies Cursor) };
     // Every CVE of the scope has now been listed in this shape, or only modified ones were, because all were already.
     this.db.put('state', 'cve', { shape: CVE_SHAPE });
     // The CWE list changes a few times a year, so a full pass reads it, and so does any pass whose rows are of an older
@@ -530,15 +538,19 @@ export default class Cves extends Connector {
 
   // One page of NVD's answer, which must be a well-formed page: anything else throws, so no pass removes a CVE on a
   // doubtful listing.
-  private nvdPage(url: string): { totalResults: number; vulnerabilities: Json[] } {
+  private nvdPage(url: string, at: Cursor): { totalResults: number; vulnerabilities: Json[] } {
     const response = this.http.request({ url });
     if (response.status === 404)
       throw new Error(`NVD refused the listing ${url} (HTTP 404${response.headers['message'] ? `: ${response.headers['message']}` : ''}).`);
     if (response.status < 200 || response.status > 299)
       throw new Error(`NVD answered the listing ${url} with HTTP ${response.status}. A pass resumes from this page.`);
-    const body = response.body as { totalResults?: unknown; vulnerabilities?: unknown } | undefined;
+    const body = response.body as { startIndex?: unknown; totalResults?: unknown; vulnerabilities?: unknown } | undefined;
     if (!body || typeof body.totalResults !== 'number' || !Array.isArray(body.vulnerabilities))
       throw new Error(`NVD answered the listing ${url} with something other than a page of CVEs.`);
+    if (at.total === undefined || at.total === body.totalResults)
+      checkPage('NVD', at, body.startIndex, body.totalResults, body.vulnerabilities.length, at.step !== 'exploited');
+    else if (!Number.isSafeInteger(body.totalResults) || body.totalResults < 0)
+      throw new Error('NVD returned an invalid record count.');
     return { totalResults: body.totalResults, vulnerabilities: body.vulnerabilities as Json[] };
   }
 
@@ -555,23 +567,31 @@ export default class Cves extends Connector {
     const response = this.http.request({ url: `${EPSS}?limit=${EPSS_PAGE}&offset=${at.at}` });
     if (response.status < 200 || response.status > 299)
       throw new Error(`EPSS answered page ${at.at / EPSS_PAGE + 1} with HTTP ${response.status}.`);
-    const body = response.body as { total?: unknown; data?: unknown } | undefined;
+    const body = response.body as { offset?: unknown; total?: unknown; data?: unknown } | undefined;
     if (!body || typeof body.total !== 'number' || !Array.isArray(body.data))
       throw new Error('EPSS answered with something other than a page of scores.');
     const rows = body.data as { cve?: unknown; epss?: unknown; percentile?: unknown; date?: unknown }[];
-    const date = at.date ?? (typeof rows[0]?.date === 'string' ? rows[0].date as string : undefined);
-    const ids = rows.map(row => typeof row.cve === 'string' ? row.cve : '').filter(id => id !== '');
+    // A daily snapshot may turn over during a long pass, including between the probe and page one.
+    if ((at.total !== undefined && at.total !== body.total) ||
+        (at.date !== undefined && rows.length && at.date !== scoreDate(rows[0]?.date)))
+      return { cursor: JSON.stringify({ step: 'epss', now: at.now, at: 0 } satisfies Cursor), wait: 30 };
+    checkPage('EPSS', at, body.offset, body.total, rows.length, false);
+    const date = scoreDate(rows[0]?.date);
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (typeof row?.cve !== 'string' || !/^CVE-\d{4}-\d{4,}$/.test(row.cve) || row.date !== date)
+        throw new Error(`EPSS returned a missing CVE or mixed score dates at offset ${at.at}.`);
+      ids.push(row.cve);
+    }
     const kept = this.held(ids, full ? at.now : undefined);
     for (const row of rows) {
       if (typeof row.cve !== 'string' || !kept.has(row.cve)) continue;
-      const epss = Number(row.epss), percentile = Number(row.percentile);
-      if (!Number.isFinite(epss) || !Number.isFinite(percentile) || typeof row.date !== 'string')
-        throw new Error(`EPSS answered a score for ${row.cve} that is not a probability.`);
-      this.db.put<Epss>('epss', row.cve, { epss, percentile, date: row.date }, { time: `${row.date}T00:00:00Z` });
+      const epss = probability(row.epss, row.cve), percentile = probability(row.percentile, row.cve);
+      this.db.put<Epss>('epss', row.cve, { epss, percentile, date }, { time: `${date}T00:00:00Z` });
     }
-    if (at.at + rows.length < body.total && rows.length > 0)
-      return { cursor: JSON.stringify({ ...at, at: at.at + rows.length, date }) };
-    if (date !== undefined) this.db.put('state', 'epss', { date });
+    if (at.at + rows.length < body.total)
+      return { cursor: JSON.stringify({ ...at, at: at.at + rows.length, date, total: body.total }) };
+    this.db.put('state', 'epss', { date });
     return this.finish(full, at.now);
   }
 
@@ -586,12 +606,12 @@ export default class Cves extends Connector {
   }
 
   // The day of the scores EPSS publishes now, from one score.
-  private epssDay(): string | undefined {
+  private epssDay(): string {
     const response = this.http.request({ url: `${EPSS}?limit=1&offset=0` });
     if (response.status < 200 || response.status > 299) throw new Error(`EPSS answered with HTTP ${response.status}.`);
     const data = (response.body as { data?: { date?: unknown }[] } | undefined)?.data;
     if (!Array.isArray(data)) throw new Error('EPSS answered with something other than a page of scores.');
-    return typeof data[0]?.date === 'string' ? data[0].date : undefined;
+    return scoreDate(data[0]?.date);
   }
 
   // The end of a pass. Only a full pass listed the whole scope, so only it may remove what it did not see: a CVE that
@@ -616,10 +636,12 @@ export default class Cves extends Connector {
   // references changed is answered again at no cost. A CVE the model cannot answer yet stays unclassified, and the full
   // analyze the host owes for it asks again.
   async analyze({ since, until }: Changes, cursor?: string): Promise<AnalyzeResult> {
-    const page = this.db.changes<Cve>('cves', { since, until, after: cursor, limit: DECISIONS_PER_CALL });
+    const classify = this.settings.get('CLASSIFY_WITH_MODEL') ?? 'false';
+    if (classify !== 'true' && classify !== 'false') throw new Error('Set CLASSIFY_WITH_MODEL to true or false.');
+    const page = this.db.changes<Cve>('cves', { since, until, after: cursor, limit: classify === 'true' ? DECISIONS_PER_CALL : RULES_PER_CALL });
     const placed = this.db.getMany<Placed>('placed', page.changed.map(row => row.key));
     for (const row of page.changed) {
-      const label = row.value.status === 'Rejected' ? undefined : this.read(row.value);
+      const label = row.value.status === 'Rejected' ? undefined : this.read(row.value, classify === 'true');
       if (label) this.db.put<Label>('labels', row.key, label, { time: row.time });
       else this.db.remove('labels', row.key);
       const path = pathOf(row.value, label);
@@ -638,9 +660,9 @@ export default class Cves extends Connector {
 
   // How one CVE reads: the rules first, and the model only for a type no rule recognises. When the model has no answer
   // yet, or answers out of shape, the CVE stays unclassified, and the next full analyze asks again.
-  private read(cve: Cve): Label {
+  private read(cve: Cve, classify: boolean): Label {
     const reading = readFacts(factsOf(cve));
-    if (reading.type !== UNREAD) return reading;
+    if (reading.type !== UNREAD || !classify) return reading;
     const decision = this.llm.decide({ state: stateOf(cve), questions: QUESTIONS as unknown as Record<string, Question> });
     const type = decision?.answers.type as Answer | undefined;
     if (!decision || !type || type.type !== 'choice' || !TYPE_NAMES.includes(type.choice)) {
@@ -865,9 +887,18 @@ export default class Cves extends Connector {
       const next: typeof pending = [];
       pending.forEach((query, at) => {
         const result = results[at] as { vulns?: { id?: unknown }[]; next_page_token?: unknown } | null;
-        for (const vuln of result?.vulns ?? []) if (typeof vuln.id === 'string') answers[query.index].push(vuln.id);
-        const token = result?.next_page_token;
-        if (typeof token !== 'string' || token === '') return;
+        // OSV encodes a clean result as {}. An invalid result cannot stand in for one.
+        if (!result || typeof result !== 'object' || Array.isArray(result) ||
+            (result.vulns !== undefined && !Array.isArray(result.vulns)) ||
+            (result.next_page_token !== undefined && typeof result.next_page_token !== 'string') ||
+            ('error' in result) || (result.vulns === undefined && result.next_page_token === undefined && Object.keys(result).length > 0))
+          throw new Error(`OSV returned an invalid result for query ${query.index + 1}.`);
+        for (const vuln of result.vulns ?? []) {
+          if (typeof vuln?.id !== 'string' || !vuln.id.trim()) throw new Error(`OSV omitted an advisory id for query ${query.index + 1}.`);
+          answers[query.index].push(vuln.id);
+        }
+        const token = result.next_page_token;
+        if (!token) return;
         if (query.tokens.has(token)) throw new Error(`OSV answered the same page token twice for ${query.row.join(' ')}.`);
         query.tokens.add(token);
         next.push({ ...query, token });
@@ -881,6 +912,27 @@ export default class Cves extends Connector {
 // =====================================================================================================================
 // Reading NVD's answer
 // =====================================================================================================================
+
+// A full pass can retire unseen rows. Check the page before its records or its watermark are committed.
+// A quiet date window may be empty. The complete KEV and EPSS catalogues may not.
+function checkPage(source: string, at: Cursor, offset: unknown, total: number, count: number, allowEmpty: boolean): void {
+  if (offset !== at.at || !Number.isSafeInteger(total) || total < at.at + count ||
+      (count === 0 && (!allowEmpty || total !== 0)))
+    throw new Error(`${source} returned an inconsistent page at offset ${at.at} (received ${String(offset)}, ${count} rows, total ${total}). Retry the listing.`);
+}
+
+function scoreDate(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) ||
+      new Date(value).toISOString().slice(0, 10) !== value) throw new Error('EPSS returned no valid score date.');
+  return value;
+}
+
+function probability(value: unknown, id: string): number {
+  if (typeof value === 'string' && /^(?:0|1)(?:\.\d+)?$/.test(value)) value = Number(value);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+    throw new Error(`EPSS returned an invalid probability or percentile for ${id}.`);
+  return value;
+}
 
 // One CVE from NVD's answer. A CVE that is not shaped as NVD documents throws, naming it, so the page is not kept.
 function readCve(item: Json): Cve {
@@ -1467,7 +1519,7 @@ function cveObject(cve: Cve, label: Label | undefined, weaknessNames: Map<string
   // Each weakness the CVE names that the CWE list holds is a relationship to that weakness's file.
   for (const cwe of cve.cwes) {
     const path = weaknessPath(cwe);
-    if (path) object = object.withFileReference(path);
+    if (path && weaknessNames.has(cwe)) object = object.withFileReference(path);
   }
 
   // Each product is a node, with its ranges as words in `versions` and as bounds in `ranges`, which cve_products reads.
@@ -1493,7 +1545,7 @@ function cveObject(cve: Cve, label: Label | undefined, weaknessNames: Map<string
     object = object.withAnnotation('warning', `CISA lists ${cve.id} as known exploited since ${cve.kev.added}${cve.kev.due ? `, with action due ${cve.kev.due}` : ''}.`,
       { rule: 'cve.known-exploited', details: stripped({ added: cve.kev.added, due: cve.kev.due }) });
   if (!rejected && (label?.type ?? UNREAD) === UNREAD)
-    object = object.withAnnotation('info', 'Neither the rules nor the model could say what type of software it is in yet, so its type is unclassified. That is not a reading of nothing.', { rule: 'cve.unread' });
+    object = object.withAnnotation('info', 'No software type was assigned. Model classification is optional.', { rule: 'cve.unread' });
   if (cve.products_total !== undefined && cve.products_total > cve.products.length)
     object = object.withAnnotation('info', `The record names ${cve.products_total} affected products, and this file keeps the first ${cve.products.length}. Read the rest at ${originOf(cve.id)}.`,
       { rule: 'cve.products-cut', details: { named: cve.products_total, kept: cve.products.length } });
@@ -1603,17 +1655,17 @@ function overviewFile(counts: Counts, whole: boolean, windowDays: number | undef
   lines.push('', '## By severity', '', '| Severity | CVEs |', '|----------|-----:|');
   for (const severity of SEVERITIES) lines.push(`| ${severity} | ${counts.bySeverity[severity] ?? 0} |`);
   lines.push('', '## By type', '', '| Type | CVEs | What it is |', '|------|-----:|------------|');
-  for (const type of [...TYPE_NAMES, UNREAD]) lines.push(`| [${type}](types/${type}.md) | ${counts.byType[type] ?? 0} | ${type === UNREAD ? 'Neither the rules nor the model could say yet.' : TYPES[type].title} |`);
+  for (const type of [...TYPE_NAMES, UNREAD]) lines.push(`| [${type}](types/${type}.md) | ${counts.byType[type] ?? 0} | ${type === UNREAD ? 'No type assigned.' : TYPES[type].title} |`);
   return lines.join('\n') + '\n';
 }
 
 // What one type means, what it is not, and how many CVEs it holds.
 function typeFile(type: string, counts: Counts): string {
   if (type === UNREAD)
-    return `# Unclassified CVEs\n\n${counts.byType[UNREAD] ?? 0} CVEs neither the rules nor the model could place yet. Each moves to its type's folder once one can.\n`;
+    return `# Unclassified CVEs\n\n${counts.byType[UNREAD] ?? 0} CVEs have no software type. The optional model can classify records the rules miss.\n`;
   const meaning = TYPES[type];
   return [`# ${meaning.title}`, '', meaning.what, '', `Not for: ${meaning.not_for}`, '',
-    `${counts.byType[type] ?? 0} CVEs, at \`cves/*/*/${type}/**\`. Rules chose each one's type from its numbering authority, vendor, product, packages and description, and a model chose it for those no rule recognised: type_rule says which.`, ''].join('\n');
+    `${counts.byType[type] ?? 0} CVEs, at \`cves/*/*/${type}/**\`. Rules chose each one's type from its numbering authority, vendor, product, packages and description, with optional model classification for the rest. See type_rule for the source.`, ''].join('\n');
 }
 
 // =====================================================================================================================

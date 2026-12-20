@@ -54,7 +54,7 @@ The import has two trees. `cves/**` holds the CVEs and `weaknesses/**` the CWE e
 
 **Annotations:**
 - `cve.known-exploited`: CISA lists it as exploited;
-- `cve.unread`: neither the rules nor the model could say what type of software it is in;
+- `cve.unread`: no software type was assigned;
 - `cve.rejected`: its numbering authority withdrew it;
 - `cve.products-cut`: the record names more affected products than the file keeps, and `details` holds how many it names and how many are kept.
 
@@ -68,7 +68,7 @@ The import has two trees. `cves/**` holds the CVEs and `weaknesses/**` the CWE e
 - **A record that names more products than a file keeps says so.** Its structure and its `cve.products-cut` annotation give both counts, and `products_total` is how many it names. A product with more ranges than its node keeps says how many more.
 - **Each import is its own root.** With both imported, `cve_vulnerabilities` and the views over it hold a known exploited CVE once for each import, and `uri` says which. Pass `cve_epss` the root of the import you mean, such as `cve_epss('cve://kev/')`.
 - **Severity has one scorer.** It is the first of: the numbering authority's CVSS, then CISA's, then NVD's, with 4.0 before 3.1. `cvss_source` says which. `unscored` means nobody has scored it yet, not that it is harmless.
-- **Type is a rule's reading, or a model's.** `type_rule` says which: a rule names where it matched, such as `name:os` or `assigner:cms`, and `model` means no rule recognised the CVE. `unclassified` means neither could say. `attack_vector` is the scorer's CVSS vector, and `code_execution` the CVE's own words and weaknesses, so `WHERE attack_vector = 'network' AND code_execution` asks for remote code execution.
+- **Rules assign the software type. Optional model classification requires `CLASSIFY_WITH_MODEL=true`.** `type_rule` says which: a rule names where it matched, such as `name:os` or `assigner:cms`, and `model` means no rule recognised the CVE. `unclassified` means neither could say. `attack_vector` is the scorer's CVSS vector, and `code_execution` the CVE's own words and weaknesses, so `WHERE attack_vector = 'network' AND code_execution` asks for remote code execution.
 - **Exploited, or exploitable.** `known_exploited` is CISA's catalog. `exploitation` is CISA's SSVC decision, which it makes for almost every new CVE: `active` is exploited, `poc` means an exploit is public though nobody is yet seen using it, and `none` that neither is known. `WHERE exploitation = 'poc' AND automatable = 'yes'` asks for the CVEs most likely to be exploited next. Null means CISA has not decided, not that no exploit exists.
 - **Published is not modified.** `published` is when NVD published a CVE, and `modified` when it last changed it, both UTC. A file's mtime is `modified`, so counting files by mtime counts changes, not new CVEs. `cve_recent(days)` holds every CVE modified in the window, which includes each one published in it: to count new CVEs, filter on `published`. The path's month is the month of `published`.
 - **A CVE's file moves when its severity or type changes.** Cite it by its origin, `https://www.cve.org/CVERecord?id=<id>`, never by its path.

@@ -4,3 +4,6 @@
 /site/
 .DS_Store
 /.repoql/
+/dist/
+repoql-connector.d.ts
+tsconfig.json
