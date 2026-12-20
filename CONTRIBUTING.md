@@ -27,11 +27,10 @@ node scripts/package.ts
 
 Use a clean checkout with no older packages in `dist/`. Verification checks the fixture generator, runs the source example, packs the connector, inspects the NuGet metadata and contents, replays the suites against the compiled package and tests the feed on disk. The artifact contains the tested package and `SHA256SUMS`.
 
-## Release and feed
+## Publish on merge
 
-Merging verifies the source. Publishing is a separate maintainer decision.
+Raise `package.version` in [the manifest](connectors/cve/manifest.yaml) when changing the packaged connector, SQL, help or README. A pull request rehearses the update against a local copy of the current feed. Only a verified push to `main` can publish.
 
-1. Before the first new release, enable immutable releases in repository settings. Run **Prepare a release draft** on main after verification succeeds. It copies the tested artifact from that exact commit. If the artifact expired, obtain a fresh verified main build.
-2. Review the draft, tag target, assets and checksums. The maintainer publishes the release.
-3. For the first migration from branch publishing, select GitHub Actions as the Pages source when ready to deploy. Run **Rebuild the connector feed** on main. The workflow starts from the pinned eight-version `gh-pages` snapshot, verifies each immutable release against GitHub’s asset digests and its checksum file, and refuses duplicate packages. Keep the snapshot branch.
-4. Check the [service index](https://repoql.github.io/Connectors.Security/index.json) and [available versions](https://repoql.github.io/Connectors.Security/flatcontainer/repoql.connectors.cve/index.json). Test the new version by ID against the feed.
+CI downloads the tested package, checks its SHA-256 digest and commit, then appends it to `gh-pages`. It requests a Pages build and verifies the [service index](https://repoql.github.io/Connectors.Security/index.json), [version list](https://repoql.github.io/Connectors.Security/flatcontainer/repoql.connectors.cve/index.json) and public download. Keep Pages configured to serve the root of `gh-pages`.
+
+A merge that only changes tests or repository docs leaves existing packages untouched. If publishing fails, rerun the failed job on the original `main` push. It can retry a Pages build after a successful push without replacing the published package.

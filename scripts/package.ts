@@ -79,7 +79,7 @@ if (import.meta.main) {
   run(process.execPath, 'connectors/cve/suite.gen.mjs');
   run('git', 'diff', '--exit-code', 'HEAD', '--', 'connectors');
   const sums = [build(repo, commit)];
-  // Exercise the same NuGet writer as the manual deployment, entirely on disk.
+  // Exercise the same NuGet writer as the publish job, entirely on disk.
   const probe = mkdtempSync(resolve('dist/preview-'));
   try {
     const base = 'https://example.org/preview';
